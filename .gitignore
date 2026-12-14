@@ -23,3 +23,10 @@ implementacion-credenciales/
 04-plan-remediacion.md
 05-primera-implementacion.md
 06-implementacion-credenciales.md
+
+# Inventario local, claves de confianza y respaldos de NetDevOps
+management.local.csv
+known_hosts.local
+*.running-config.txt
+.netbackup-*.tmp
+07-implementacion-netdevops.md

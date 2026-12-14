@@ -1,0 +1,3 @@
+name,management_ip,device_type,port
+lab-ios,192.0.2.10,cisco_ios,22
+lab-asa,198.51.100.20,cisco_asa,2222
