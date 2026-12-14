@@ -2,7 +2,7 @@ ASA Version 9.6(1)
 !
 hostname CR-FW-2
 domain-name empresa.local
-enable password TQaTZQ6borpImUez encrypted
+enable password <SECRETO_ENABLE_ASA> encrypted
 names
 !
 interface GigabitEthernet1/1
@@ -93,7 +93,7 @@ access-group OUTSIDE-IN in interface outside
 access-group INSIDE-OUT in interface inside
 aaa authentication ssh console LOCAL
 !
-username admin password PNFlLN5BlnIyMLra encrypted
+username <USUARIO_LOCAL> password <CREDENCIAL_USUARIO_ASA> encrypted
 !
 class-map inspection_default
  match default-inspection-traffic
@@ -130,10 +130,10 @@ crypto ikev1 policy 10
 !
 tunnel-group 198.51.100.10 type ipsec-l2l
 tunnel-group 198.51.100.10 ipsec-attributes
- ikev1 pre-shared-key vpnsecret123
+ ikev1 pre-shared-key <CLAVE_PRECOMPARTIDA_IKE>
 tunnel-group 192.168.200.3 type ipsec-l2l
 tunnel-group 192.168.200.3 ipsec-attributes
- ikev1 pre-shared-key vpnsecret123
+ ikev1 pre-shared-key <CLAVE_PRECOMPARTIDA_IKE>
 !
 router ospf 1
  log-adjacency-changes

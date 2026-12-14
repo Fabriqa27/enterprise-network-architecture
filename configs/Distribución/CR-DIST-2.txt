@@ -9,7 +9,7 @@ hostname CR-DIST-2
 !
 !
 no profinet
-enable secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+enable secret 5 <HASH_ENABLE_TYPE5>
 !
 !
 !
@@ -21,7 +21,7 @@ no ipv6 cef
 !
 !
 !
-username admin privilege 15 secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+username <USUARIO_LOCAL> privilege 15 secret 5 <HASH_USUARIO_TYPE5>
 !
 !
 !
@@ -231,7 +231,7 @@ banner motd ^C ACCESO RESTRINGIDO - TecnoNet Solutions CR-DIST-2 ^C
 !
 !
 line con 0
- password 7 0802455D0A16544541
+ password 7 <CREDENCIAL_LINEA_TYPE7>
  login
 !
 line aux 0

@@ -105,6 +105,14 @@ En la carpeta `/scripts` se integró un sistema de automatización en **Python**
 * **6.2. Propósito:** Ejecutar copias de seguridad de la configuración (`running-config`) de toda la topología en minutos, tolerando fallas individuales de red a través de un robusto manejo de excepciones (Try/Except).
 * **6.3. Beneficio de Negocio:** Garantiza la alineación perfecta entre la documentación arquitectónica (CSV) y la ejecución operativa, previniendo derivas de configuración (*Configuration Drift*) sin sobrecarga administrativa.
 
+### 6.4. Credenciales, configuraciones de referencia y respaldos
+
+Antes de ejecutar `backup_network.py` desde `scripts/`, configura `NET_USER` y `NET_PASS` para SSH y `NET_SECRET` para el modo enable. Suministra los tres valores al proceso desde el entorno local o un gestor de secretos. El script lee el entorno al arrancar y requiere que las tres variables tengan valor. Los archivos `.env` solo surten efecto si una herramienta externa los carga en el entorno antes de ejecutar Python.
+
+Los exports de `configs/` son referencias textuales del laboratorio. Los marcadores de autenticación requieren aprovisionamiento local según el dispositivo antes de aplicar una configuración. El directorio `backups/` contiene configuraciones en ejecución que pueden incluir credenciales. Restringe su acceso y mantenlo fuera de Git.
+
+La revisión del historial local confirmó que los valores retirados siguen en commits anteriores. Se conserva el archivo original `Enterprise_Network_v2.pkt`. Como queda pendiente revisar su contenido interno, puede contener la configuración de autenticación original del laboratorio.
+
 ---
 
 ## 7. Diseño de Direccionamiento IP (VLSM)
