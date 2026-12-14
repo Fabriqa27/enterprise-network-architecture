@@ -97,21 +97,53 @@ Esta red tiene un monitoreo proactivo para garantizar el cumplimiento de los SLA
 
 ---
 
-## 6. Automatización de Operaciones (NetDevOps) e Infrastructure as Data
+## 6. Automatización de respaldos (NetDevOps)
 
-En la carpeta `/scripts` se integró un sistema de automatización en **Python** utilizando `Netmiko` que aplica los principios de *Infrastructure as Data (IaD)*.
+El script `scripts/backup_network.py` valida el inventario y las claves de host, abre una sesión SSH por dispositivo y guarda una copia de `show running-config` en un directorio privado. Admite Cisco IOS y ASA. `docs/tabla_direccionamiento.csv` sigue siendo la referencia de diseño. Usa un inventario de gestión distinto para los respaldos.
 
-* **6.1. Single Source of Truth (SSoT):** En lugar de usar inventarios estáticos en código, el script interactúa programáticamente con `tabla_direccionamiento.csv`. El código extrae dinámicamente las IPs de gestión, ignora nodos no administrables (como servidores web/ISP), limpia los hostnames e infiere el sistema operativo (`cisco_ios` vs `cisco_asa`).
-* **6.2. Propósito:** Ejecutar copias de seguridad de la configuración (`running-config`) de toda la topología en minutos, tolerando fallas individuales de red a través de un robusto manejo de excepciones (Try/Except).
-* **6.3. Beneficio de Negocio:** Garantiza la alineación perfecta entre la documentación arquitectónica (CSV) y la ejecución operativa, previniendo derivas de configuración (*Configuration Drift*) sin sobrecarga administrativa.
+### 6.1. Instalación
 
-### 6.4. Credenciales, configuraciones de referencia y respaldos
+Usa CPython 3.12 o 3.13 en Linux o Windows x86-64. Crea un entorno aislado con `python -m venv .venv` y actívalo antes de instalar. El lock incluye Netmiko 4.8.0 y sus dependencias transitivas.
 
-Antes de ejecutar `backup_network.py` desde `scripts/`, configura `NET_USER` y `NET_PASS` para SSH y `NET_SECRET` para el modo enable. Suministra los tres valores al proceso desde el entorno local o un gestor de secretos. El script lee el entorno al arrancar y requiere que las tres variables tengan valor. Los archivos `.env` solo surten efecto si una herramienta externa los carga en el entorno antes de ejecutar Python.
+```shell
+python -m pip install --require-hashes --index-url https://pypi.org/simple -r requirements.txt
+python -m pip check
+```
 
-Los exports de `configs/` son referencias textuales del laboratorio. Los marcadores de autenticación requieren aprovisionamiento local según el dispositivo antes de aplicar una configuración. El directorio `backups/` contiene configuraciones en ejecución que pueden incluir credenciales. Restringe su acceso y mantenlo fuera de Git.
+### 6.2. Inventario y acceso SSH
 
-La revisión del historial local confirmó que los valores retirados siguen en commits anteriores. Se conserva el archivo original `Enterprise_Network_v2.pkt`. Como queda pendiente revisar su contenido interno, puede contener la configuración de autenticación original del laboratorio.
+Copia [el CSV de ejemplo](docs/management_inventory.example.csv) fuera del repositorio y sustituye las direcciones de documentación por las aprobadas. El programa solo usa el archivo indicado con `--inventory`. El CSV UTF-8 requiere `name`, `management_ip` y `device_type`. La columna `port` usa 22 si se omite o queda vacía. Admite IP literales IPv4 e IPv6 sin ámbito, `cisco_ios` y `cisco_asa`, hasta 256 dispositivos y un tamaño máximo de 256 KiB. Los nombres son ASCII, tienen de 1 a 63 caracteres y empiezan con una letra o un dígito. Pueden incluir guiones y guiones bajos. Se comparan sin distinguir mayúsculas y cada par IP normalizada y puerto debe ser único.
+
+Configura `NET_USER` y `NET_PASS` para SSH y `NET_SECRET` para el modo enable mediante el entorno del proceso o un gestor de secretos. Si usas un archivo `.env`, cárgalo mediante una herramienta externa. Para `known_hosts`, confirma las huellas con el propietario o en la consola de administración por un canal de confianza antes de guardar las claves públicas. Para puertos distintos de 22 usa `[IP]:puerto`. Se admiten entradas de host OpenSSH literales o con hash, con los tipos de clave que entiende Paramiko. Mantén el archivo estable durante la ejecución y limita la escritura a quienes administran la confianza. El programa verifica el servidor contra ese archivo. Rechaza una clave ausente antes de conectar e informa una discrepancia durante SSH cuando la biblioteca conserva la excepción correspondiente.
+
+### 6.3. Ejecución y resultado
+
+Con rutas absolutas, el comando se puede lanzar desde cualquier directorio. En Windows agrega `--acknowledge-private-windows-directory` después de configurar la ACL descrita abajo.
+
+```shell
+python /ruta/al/repositorio/scripts/backup_network.py --inventory /ruta/privada/management.local.csv --known-hosts /ruta/privada/known_hosts.local --output-dir /ruta/privada/backups
+```
+
+| Código | Resultado |
+| --- | --- |
+| 0 | Todos los dispositivos se respaldaron. |
+| 1 | Argumentos, credenciales, inventario o preparación inválidos. |
+| 2 | Algunos dispositivos se respaldaron y otros fallaron. |
+| 3 | Fallaron todos los respaldos solicitados. |
+
+El script resume cada dispositivo y la ejecución. Registra los fallos de cierre y descarta la copia de esa sesión. Distingue autenticación, timeout cuando es identificable por tipo de excepción, conexión, extracción, respuesta inválida y almacenamiento. Netmiko recibe 10 s para la conexión TCP, 15 s para el banner y otros 15 s para la autenticación, 10 s para el bloqueo de lectura del canal y 30 s para las lecturas del comando. El bloqueo de sesión y el parámetro general `timeout` se fijan en 20 s. La apertura de la sesión interactiva conserva el comportamiento de Netmiko y Paramiko. Estos ajustes acotan fases concretas y no garantizan un plazo global. El script trabaja de forma secuencial.
+
+### 6.4. Protección de las copias y límites
+
+Prepara el directorio privado antes de ejecutar. En Linux debe pertenecer al usuario y tener modo `0700`. Los archivos se crean con permisos de hasta `0600`. En Windows, restringe la ACL NTFS del directorio y la herencia antes de confirmar el aprovisionamiento. El script verifica que la ruta exista y carezca de puntos de reanálisis. La revisión de la ACL queda a cargo del operador. Usa un sistema de archivos local como ext4 en Linux o NTFS en Windows y conserva el directorio y sus padres bajo tu control.
+
+La publicación usa un enlace duro en Linux o un renombrado exclusivo en Windows para dar al archivo temporal completo su nombre final. Cada nombre combina dispositivo, fecha UTC e identificador de ejecución. Si existe una entrada con ese nombre, la operación falla sin reemplazarla. El programa sincroniza el archivo temporal antes de publicarlo e intenta retirarlo incluso si hay fallos. El SHA-256 identifica los bytes guardados. La publicación atómica y la sincronización del archivo no garantizan la persistencia de la entrada de directorio tras una pérdida de energía. Gestiona la retención de forma local y mantén las copias, el inventario real y las claves de confianza fuera de Git.
+
+Una respuesta aceptada podría ser parcial cuando el equipo no muestra un error reconocible. Las pruebas offline cubren parámetros con dobles y ejercitan la política de claves de las bibliotecas con transporte simulado. El funcionamiento en dispositivos y Packet Tracer queda por validar. El proyecto original de Packet Tracer y los commits anteriores pueden conservar valores ficticios del laboratorio. Los exports de texto son referencias y sus marcadores se aprovisionan localmente antes de aplicarlos.
+
+```shell
+python -B -m unittest discover -s tests -v
+```
 
 ---
 
