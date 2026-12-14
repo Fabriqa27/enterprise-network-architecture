@@ -1,14 +1,8 @@
 import os
 import csv
 from datetime import datetime
-from netmiko import ConnectHandler
-from netmiko.exceptions import NetmikoTimeoutException, NetmikoAuthenticationException
+import sys
 
-
-# Credenciales globales 
-USERNAME = os.getenv("NET_USER", "admin")
-PASSWORD = os.getenv("NET_PASS", "Cisco123")
-SECRET = os.getenv("NET_SECRET", "Cisco123")
 
 def get_devices_from_ssot(filepath):
     """
@@ -51,9 +45,6 @@ def get_devices_from_ssot(filepath):
                     devices.append({
                         "device_type": dev_type,
                         "host": ip,
-                        "username": USERNAME,
-                        "password": PASSWORD,
-                        "secret": SECRET,
                         "hostname": hostname
                     })
                     processed_hosts.add(hostname)
@@ -65,6 +56,9 @@ def get_devices_from_ssot(filepath):
 
 def backup_device(device):
     """Se conecta al dispositivo, extrae la configuración y la guarda localmente."""
+    from netmiko import ConnectHandler
+    from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
+
     hostname = device.pop("hostname") # Nombre del archivo
     net_connect = None
 
@@ -91,8 +85,8 @@ def backup_device(device):
         print(f"Autenticación fallida para {hostname} ({device.get('host')})")
     except NetmikoTimeoutException:
         print(f"Timeout al conectar con {hostname} ({device.get('host')})")
-    except Exception as e:
-        print(f"Error respaldando {hostname} ({device.get('host')}): {e}")
+    except Exception:
+        print(f"Error respaldando {hostname} ({device.get('host')})")
     finally:
         if net_connect:
             try:
@@ -101,7 +95,26 @@ def backup_device(device):
                 pass
 
 
-if __name__ == "__main__":
+def main():
+    variables = {
+        "username": "NET_USER",
+        "password": "NET_PASS",
+        "secret": "NET_SECRET",
+    }
+    credentials = {}
+    missing = []
+    for field, variable in variables.items():
+        value = os.environ.get(variable)
+        if not value or value.isspace():
+            missing.append(variable)
+        else:
+            credentials[field] = value
+
+    if missing:
+        names = ", ".join(missing)
+        print(f"Variables de entorno requeridas sin valor: {names}", file=sys.stderr)
+        return 1
+
     if not os.path.exists("backups"):
         os.makedirs("backups")
         
@@ -117,6 +130,11 @@ if __name__ == "__main__":
     else:
         print(f"[*] Se extrajeron {len(network_devices)} equipos de red para backup.")
         for target in network_devices:
-            backup_device(target)
+            backup_device({**target, **credentials})
             
     print("\nTarea de Respaldo Finalizada.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

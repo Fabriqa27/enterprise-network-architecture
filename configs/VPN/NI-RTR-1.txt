@@ -9,7 +9,7 @@ hostname NI-RTR-1
 !
 !
 !
-enable secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+enable secret 5 <HASH_ENABLE_TYPE5>
 !
 !
 ip dhcp excluded-address 10.3.0.1 10.3.0.10
@@ -26,7 +26,7 @@ no ipv6 cef
 !
 !
 !
-username admin privilege 15 secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+username <USUARIO_LOCAL> privilege 15 secret 5 <HASH_USUARIO_TYPE5>
 !
 !
 crypto isakmp policy 10
@@ -34,7 +34,7 @@ crypto isakmp policy 10
  authentication pre-share
  group 5
 !
-crypto isakmp key vpnsecret123 address 203.0.113.1
+crypto isakmp key <CLAVE_PRECOMPARTIDA_IKE> address 203.0.113.1
 !
 !
 !

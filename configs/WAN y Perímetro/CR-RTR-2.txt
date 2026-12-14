@@ -44,7 +44,7 @@ no ipv6 cef
 !
 !
 !
-username admin privilege 15 secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+username <USUARIO_LOCAL> privilege 15 secret 5 <HASH_USUARIO_TYPE5>
 !
 !
 !

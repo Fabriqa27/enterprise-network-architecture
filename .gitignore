@@ -1,0 +1,25 @@
+# Respaldos con configuraciones en ejecución
+backups/
+
+# Entorno local
+.env
+.env.*
+!.env.example
+.venv/
+
+# Cachés y bytecode de Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Entregables privados de esta revisión
+auditoria-enterprise-network/
+implementacion-credenciales/
+01-informe-auditoria.md
+02-inventario-credenciales.csv
+03-inventario-tecnico.csv
+04-plan-remediacion.md
+05-primera-implementacion.md
+06-implementacion-credenciales.md

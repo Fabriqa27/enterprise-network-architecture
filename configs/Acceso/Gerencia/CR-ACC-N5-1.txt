@@ -7,13 +7,13 @@ service password-encryption
 !
 hostname CR-ACC-N5-1
 !
-enable secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+enable secret 5 <HASH_ENABLE_TYPE5>
 !
 !
 !
 ip ssh version 2
 !
-username admin secret 5 $1$mERr$RldxcCZEZsTFTETUyRaA50
+username <USUARIO_LOCAL> secret 5 <HASH_USUARIO_TYPE5>
 !
 !
 !
