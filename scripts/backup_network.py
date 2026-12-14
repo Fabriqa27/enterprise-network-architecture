@@ -15,9 +15,9 @@ import sys
 from uuid import uuid4
 
 if __package__:
-    from .backup_storage import BackupDirectory, safe_device_name
+    from .backup_storage import BackupDirectory, StagingCleanupError, safe_device_name
 else:
-    from backup_storage import BackupDirectory, safe_device_name
+    from backup_storage import BackupDirectory, StagingCleanupError, safe_device_name
 
 
 REQUIRED_COLUMNS = {"name", "management_ip", "device_type"}
@@ -161,10 +161,45 @@ def classify_transport_error(error, phase):
     return phase
 
 
-def backup_device(device, credentials, key_file, trusted, storage, run_id):
+def create_session(device, credentials, host_keys):
     from netmiko import ConnectHandler
+    from paramiko import SSHClient
 
-    if trusted.lookup(device.host_key_name) is None:
+    client = SSHClient()
+    for key_type, key in host_keys.items():
+        client.get_host_keys().add(device.host_key_name, key_type, key)
+    session = ConnectHandler(
+        device_type=device.kind, host=device.address, port=device.port, **credentials,
+        ssh_strict=True, system_host_keys=False, alt_host_keys=False,
+        use_keys=False, allow_agent=False, allow_auto_change=False, auto_connect=False,
+        conn_timeout=10, banner_timeout=15, auth_timeout=15, blocking_timeout=10,
+        timeout=20, session_timeout=20, read_timeout_override=30,
+    )
+    # Netmiko 4.8.0 applies RejectPolicy to this client without reloading any keys.
+    session._get_ssh_client_instance = lambda: client
+    return session
+
+
+def read_configuration(session, kind):
+    session.set_base_prompt()
+    session.enable()
+    session.set_base_prompt()
+    if kind == "cisco_ios":
+        width = session.send_command("terminal width 511", read_timeout=30)
+        if COMMAND_ERRORS.search(width):
+            return None
+    paging = session.disable_paging(command=PAGING_COMMANDS[kind])
+    if COMMAND_ERRORS.search(paging):
+        return None
+    response = session.send_command("show running-config", read_timeout=30)
+    if isinstance(response, str) and response.strip() and not COMMAND_ERRORS.search(response):
+        return response
+    return None
+
+
+def backup_device(device, credentials, trusted, storage, run_id):
+    host_keys = trusted.lookup(device.host_key_name)
+    if host_keys is None:
         return "clave_desconocida",
 
     session = None
@@ -172,40 +207,28 @@ def backup_device(device, credentials, key_file, trusted, storage, run_id):
     problems = []
     phase = "conexion"
     try:
-        session = ConnectHandler(
-            device_type=device.kind, host=device.address, port=device.port, **credentials,
-            ssh_strict=True, system_host_keys=False, alt_host_keys=True, alt_key_file=str(key_file),
-            use_keys=False, allow_agent=False, allow_auto_change=False, auto_connect=False,
-            conn_timeout=10, banner_timeout=15, auth_timeout=15, blocking_timeout=10,
-            timeout=20, session_timeout=20, read_timeout_override=30,
-        )
+        session = create_session(device, credentials, host_keys)
         session.establish_connection()
         phase = "extraccion"
-        session.set_base_prompt()
-        session.enable()
-        paging = session.disable_paging(command=PAGING_COMMANDS[device.kind])
-        if not COMMAND_ERRORS.search(paging):
-            response = session.send_command("show running-config", read_timeout=30)
-            if isinstance(response, str) and response.strip() and not COMMAND_ERRORS.search(response):
-                configuration = response
+        configuration = read_configuration(session, device.kind)
         if configuration is None:
             problems.append("respuesta_invalida")
     except Exception as error:
         problems.append(classify_transport_error(error, phase))
     finally:
         if session is not None:
+            client = getattr(session, "remote_conn_pre", None)
             try:
                 # Netmiko disconnect suppresses transport close errors. Call the
                 # underlying cleanup first, then release Netmiko's logger filter.
-                session.paramiko_cleanup()
+                if client is not None:
+                    session.paramiko_cleanup()
             except Exception:
                 problems.append("desconexion")
-                client = getattr(session, "remote_conn_pre", None)
-                if client is not None:
-                    try:
-                        client.close()
-                    except Exception:
-                        pass
+                try:
+                    client.close()
+                except Exception:
+                    pass  # The close failure is already recorded.
             finally:
                 try:
                     session.disconnect()
@@ -216,10 +239,12 @@ def backup_device(device, credentials, key_file, trusted, storage, run_id):
     if problems:
         return tuple(problems)
     try:
-        filename, digest = storage.store(device.name, run_id, configuration)
+        published = storage.store(device.name, run_id, configuration)
+    except StagingCleanupError:
+        return "almacenamiento", "limpieza_temporal"
     except (OSError, ValueError):
         return "almacenamiento",
-    return "ok", filename, digest
+    return "ok", published
 
 
 def main(argv=None):
@@ -236,8 +261,7 @@ def main(argv=None):
         if missing:
             raise PreparationError("Variables de entorno requeridas sin valor: " + ", ".join(missing))
         devices = load_inventory(args.inventory)
-        key_file = args.known_hosts.absolute()
-        trusted = load_host_keys(key_file)
+        trusted = load_host_keys(args.known_hosts)
     except PreparationError as error:
         print(error, file=sys.stderr)
         return 1
@@ -247,20 +271,27 @@ def main(argv=None):
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex
     succeeded = 0
+    warnings = 0
     try:
         with BackupDirectory(args.output_dir, args.acknowledge_private_windows_directory) as storage:
             for device in devices:
-                result = backup_device(device, credentials, key_file, trusted, storage, run_id)
+                result = backup_device(device, credentials, trusted, storage, run_id)
                 if result[0] == "ok":
+                    published = result[1]
                     succeeded += 1
-                    print(f"{device.name} ok archivo={result[1]} sha256={result[2]}")
+                    notice = ""
+                    if published.cleanup_warning:
+                        warnings += 1
+                        notice = " advertencia=limpieza_temporal"
+                    print(f"{device.name} ok archivo={published.filename} sha256={published.digest}{notice}")
                 else:
                     print(f"{device.name} fallo categorias={','.join(result)}")
     except (OSError, ImportError):
         print("No se pudo preparar o cerrar el directorio privado, o cargar Netmiko.", file=sys.stderr)
         return 1
     failed = len(devices) - succeeded
-    print(f"Ejecución {run_id} solicitados={len(devices)} exitosos={succeeded} fallidos={failed}")
+    print(f"Ejecución {run_id} solicitados={len(devices)} exitosos={succeeded} "
+          f"fallidos={failed} advertencias={warnings}")
     if failed == 0:
         return 0
     return 2 if succeeded else 3

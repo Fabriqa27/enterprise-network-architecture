@@ -1,5 +1,6 @@
 """Private, non-overwriting publication of backup files."""
 
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +16,17 @@ RUN_ID = re.compile(r"[0-9]{8}T[0-9]{12}Z-[0-9a-f]{32}")
 
 def safe_device_name(name):
     return bool(DEVICE_NAME.fullmatch(name) and not WINDOWS_RESERVED.fullmatch(name))
+
+
+@dataclass(frozen=True)
+class PublishedBackup:
+    filename: str
+    digest: str
+    cleanup_warning: bool
+
+
+class StagingCleanupError(OSError):
+    """Publication failed and the staging file could not be removed."""
 
 
 class BackupDirectory:
@@ -76,6 +88,8 @@ class BackupDirectory:
         payload = configuration.encode("utf-8")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         fd = os.open(staging, flags, 0o600, dir_fd=self.fd)
+        published = False
+        cleanup_warning = False
         try:
             with os.fdopen(fd, "wb") as stream:
                 if stream.write(payload) != len(payload):
@@ -89,9 +103,15 @@ class BackupDirectory:
             else:
                 os.link(staging, destination, src_dir_fd=self.fd, dst_dir_fd=self.fd,
                         follow_symlinks=False)
+            published = True
         finally:
-            try:
-                os.unlink(staging, dir_fd=self.fd)
-            except FileNotFoundError:
-                pass  # A successful Windows rename already took the name.
-        return filename, hashlib.sha256(payload).hexdigest()
+            if self.fd is not None or not published:
+                try:
+                    os.unlink(staging, dir_fd=self.fd)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    if not published:
+                        raise StagingCleanupError("Could not remove the unpublished staging file") from error
+                    cleanup_warning = True
+        return PublishedBackup(filename, hashlib.sha256(payload).hexdigest(), cleanup_warning)

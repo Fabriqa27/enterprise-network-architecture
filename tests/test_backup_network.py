@@ -15,7 +15,6 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from uuid import uuid4
 
-from netmiko import ConnectHandler
 from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException, ReadTimeout
 from paramiko import BadHostKeyException, ECDSAKey, HostKeys, SSHException
 
@@ -180,20 +179,25 @@ class RuntimeTests(WorkspaceTest):
         for call in calls:
             for field, variable in backup.ENVIRONMENT.items():
                 self.assertTrue(call[field] == self.env[variable])
-            self.assertTrue(call["ssh_strict"] and call["alt_host_keys"])
-            self.assertEqual(call["alt_key_file"], str(self.keys))
-            self.assertFalse(any(call[key] for key in ("auto_connect", "system_host_keys", "use_keys",
-                                                       "allow_agent", "allow_auto_change")))
+            self.assertTrue(call["ssh_strict"])
+            self.assertFalse(any(call[key] for key in ("auto_connect", "system_host_keys", "alt_host_keys",
+                                                       "use_keys", "allow_agent", "allow_auto_change")))
             for key in ("conn_timeout", "auth_timeout", "banner_timeout", "blocking_timeout",
                         "timeout", "session_timeout", "read_timeout_override"):
                 self.assertIn(call[key], range(1, 31))
-        for session, paging in zip(self.sessions, backup.PAGING_COMMANDS.values()):
-            self.assertEqual(session.method_calls, [
+        for session, kind in zip(self.sessions, ("cisco_ios", "cisco_asa")):
+            commands = [
                 mock.call.establish_connection(), mock.call.set_base_prompt(), mock.call.enable(),
-                mock.call.disable_paging(command=paging),
+                mock.call.set_base_prompt(),
+            ]
+            if kind == "cisco_ios":
+                commands.append(mock.call.send_command("terminal width 511", read_timeout=30))
+            commands.extend([
+                mock.call.disable_paging(command=backup.PAGING_COMMANDS[kind]),
                 mock.call.send_command("show running-config", read_timeout=30),
                 mock.call.paramiko_cleanup(), mock.call.disconnect(),
             ])
+            self.assertEqual(session.method_calls, commands)
         files = sorted(self.output.glob("*.running-config.txt"))
         self.assertEqual(len(files), 2)
         for file in files:
@@ -240,7 +244,9 @@ class RuntimeTests(WorkspaceTest):
         self.connector.return_value = session
         for response in (" ", "% Invalid input detected at '^' marker.", "line one\n--More--", "ERROR: Access denied"):
             with self.subTest(response=response):
-                session.send_command.return_value = response
+                session.send_command.side_effect = lambda command, **_: (
+                    response if command == "show running-config" else ""
+                )
                 status, output = self.execute()
                 self.assertEqual(status, 3)
                 self.assertIn("respuesta_invalida", output)
@@ -248,6 +254,19 @@ class RuntimeTests(WorkspaceTest):
         self.assertIn("categorias=timeout", self.execute()[1])
         self.assertFalse(any(self.output.iterdir()))
         self.assertEqual(session.disconnect.call_count, 10)
+
+    def test_failed_ios_width_command_does_not_publish(self):
+        self.inventory.write_text(HEADER + IOS, encoding="utf-8")
+        session = self.session()
+        self.connector.side_effect = None
+        self.connector.return_value = session
+        session.send_command.return_value = "% Invalid input"
+        status, output = self.execute()
+        self.assertEqual(status, 3)
+        self.assertIn("respuesta_invalida", output)
+        session.send_command.assert_called_once_with("terminal width 511", read_timeout=30)
+        session.disconnect.assert_called_once()
+        self.assertFalse(any(self.output.iterdir()))
 
     def test_transport_cleanup_and_storage_failures_are_reported(self):
         session = self.session()
@@ -267,26 +286,61 @@ class RuntimeTests(WorkspaceTest):
         self.assertEqual(status, 3)
         self.assertIn("categorias=almacenamiento", output)
         self.assertFalse(any(self.output.iterdir()))
+        with (mock.patch("os.fsync", side_effect=OSError),
+              mock.patch("os.unlink", side_effect=PermissionError)):
+            status, output = self.execute()
+        self.assertEqual(status, 3)
+        self.assertIn("categorias=almacenamiento,limpieza_temporal", output)
+        self.assertFalse(any(self.output.glob("*.running-config.txt")))
 
-    def test_real_netmiko_and_paramiko_policy_without_network(self):
-        session = ConnectHandler(device_type="cisco_asa", host="192.0.2.10",
-                                 auto_connect=False, ssh_strict=True, system_host_keys=False,
-                                 alt_host_keys=True, alt_key_file=str(self.keys))
+    def test_replaced_known_hosts_cannot_change_the_live_client(self):
+        device = backup.load_inventory(self.inventory)[1]
+        trusted = backup.load_host_keys(self.keys)
+        replacement = ECDSAKey.generate()
+        self.keys.write_text(f"{device.host_key_name} {replacement.get_name()} {replacement.get_base64()}\n",
+                             encoding="utf-8")
+        session = backup.create_session(device, {}, trusted.lookup(device.host_key_name))
         client = session._build_ssh_client()
         self.addCleanup(session.disconnect)
         self.addCleanup(client.close)
-        self.assertEqual(client.get_host_keys()["192.0.2.10"][self.key.get_name()], self.key)
+        self.assertEqual(client.get_host_keys()[device.host_key_name][self.key.get_name()], self.key)
         transport = mock.Mock()
-        remote_key = ECDSAKey.generate()
-        transport.get_remote_server_key.return_value = remote_key
+        transport.get_remote_server_key.return_value = replacement
         transport.get_security_options.return_value.key_types = [self.key.get_name()]
-        with mock.patch.object(socket, "socket", side_effect=AssertionError("Socket creation")):
+        with (mock.patch.object(socket, "socket", side_effect=AssertionError("Socket creation")),
+              mock.patch.object(client, "_auth") as authenticate):
             with self.assertRaisesRegex(SSHException, "not found in known_hosts"):
                 client.connect("unknown.example", sock=mock.Mock(),
                                transport_factory=lambda *args, **kwargs: transport)
             with self.assertRaises(BadHostKeyException):
-                client.connect("192.0.2.10", sock=mock.Mock(),
+                client.connect(device.address, port=device.port, sock=mock.Mock(),
                                transport_factory=lambda *args, **kwargs: transport)
+            authenticate.assert_not_called()
+            transport.get_remote_server_key.return_value = self.key
+            client.connect(device.address, port=device.port, username="test", sock=mock.Mock(),
+                           transport_factory=lambda *args, **kwargs: transport)
+            authenticate.assert_called_once()
+
+        mismatch = BadHostKeyException(device.address, replacement, self.key)
+        with (mock.patch.object(client, "connect", side_effect=mismatch),
+              self.assertRaises(NetmikoTimeoutException) as wrapped):
+            session.establish_connection()
+        self.assertEqual(backup.classify_transport_error(wrapped.exception, "conexion"), "clave_modificada")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX staging cleanup after hard-link publication")
+    def test_cli_reports_cleanup_warning_and_preserves_published_backup(self):
+        self.inventory.write_text(HEADER + IOS, encoding="utf-8")
+        with mock.patch("os.unlink", side_effect=PermissionError("synthetic cleanup failure")):
+            status, output = self.execute()
+        self.assertEqual(status, 0)
+        self.assertIn("advertencia=limpieza_temporal", output)
+        self.assertIn("exitosos=1 fallidos=0 advertencias=1", output)
+        self.assertNotIn("synthetic cleanup failure", output)
+        published, = self.output.glob("*.running-config.txt")
+        staging, = self.output.glob(".netbackup-*.tmp")
+        self.assertEqual(published.read_bytes(), CONFIG.encode())
+        self.assertEqual(published.stat().st_ino, staging.stat().st_ino)
+        self.assertIn(hashlib.sha256(published.read_bytes()).hexdigest(), output)
 
     def test_explicit_paths_work_from_different_directories(self):
         self.write_keys("203.0.113.5")
@@ -318,11 +372,12 @@ class StorageTests(WorkspaceTest):
         with ThreadPoolExecutor(max_workers=2) as workers:
             completed = [result for result in workers.map(attempt, range(2)) if result is not None]
         self.assertEqual(len(completed), 1)
-        filename, digest = completed[0]
-        self.assertEqual(list(self.output.iterdir()), [self.output / filename])
-        data = (self.output / filename).read_bytes()
+        result = completed[0]
+        self.assertFalse(result.cleanup_warning)
+        self.assertEqual(list(self.output.iterdir()), [self.output / result.filename])
+        data = (self.output / result.filename).read_bytes()
         self.assertEqual(data, CONFIG.encode())
-        self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+        self.assertEqual(result.digest, hashlib.sha256(data).hexdigest())
 
     def test_rejects_escape_and_cleans_temporaries_after_write_error(self):
         with BackupDirectory(self.output, True) as storage:
@@ -365,9 +420,9 @@ class StorageTests(WorkspaceTest):
         with self.assertRaises(OSError):
             self.publish()
         self.output.chmod(0o700)
-        filename, _ = self.publish()
+        result = self.publish()
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((self.output / filename).stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.output / result.filename).stat().st_mode), 0o600)
 
     @unittest.skipUnless(os.name == "nt", "Windows private ACL workflow")
     def test_windows_requires_operator_acl_confirmation(self):
